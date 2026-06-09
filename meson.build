@@ -216,6 +216,7 @@ driver_helper_mapping = {
     'virtual_image'          : [ 'virtual' ],
     'virtual_device'         : [ 'virtual' ],
     'virtual_device_storage' : [ 'virtual' ],
+    'focaltech_c652'         : [ 'opencv' ],
 }
 
 driver_helpers = []
@@ -268,6 +269,9 @@ foreach i : driver_helpers
 
         libfprint_conf.set10('HAVE_PIXMAN', true)
         optional_deps += imaging_dep
+    elif i == 'opencv'
+        opencv_dep = dependency('opencv4', required: true)
+        optional_deps += opencv_dep
     elif i == 'openssl'
         openssl_dep = dependency('openssl', version: '>= 3.0', required: false)
         if not openssl_dep.found()

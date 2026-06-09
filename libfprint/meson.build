@@ -154,7 +154,7 @@ driver_sources = {
     'focaltech_moc' :
         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
     'focaltech_c652' :
-        [ 'drivers/focaltech_c652.c' ],
+        [ 'drivers/focaltech_c652.cpp', 'drivers/focaltech_sift_matcher.cpp' ],
 }
 
 helper_sources = {
@@ -164,6 +164,8 @@ helper_sources = {
         [ 'drivers/aesx660.c' ],
     'aes3k' :
         [ 'drivers/aes3k.c' ],
+    'opencv' :
+        [ ],
     'openssl' :
         [ ],
     'udev' :

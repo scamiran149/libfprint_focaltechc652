@@ -8,9 +8,7 @@ from functools import reduce
 IMAGE_WIDTH = 64
 IMAGE_HEIGHT = 80
 HEADER_OFFSET = 4
-PIXEL_STRIDE = 2 
-# Sensor seems to return 2 bytes per pixel - 10246 bytes
-# 64*80 = 5120 * 2 = 10240 + 6 header
+PIXEL_STRIDE = 2
 
 VENDOR_ID = 0x2808
 PRODUCT_ID = 0xc652
@@ -25,6 +23,7 @@ PAYLOAD_STATUS_CHECK = bytes.fromhex("37010101")
 PAYLOAD_PREPARE_SENSOR = bytes.fromhex("800201")
 PAYLOAD_TRIGGER_CAPTURE = bytes.fromhex("827301")
 PAYLOAD_REQUEST_IMAGE = bytes.fromhex("81")
+PAYLOAD_WAIT_FINGER = bytes.fromhex("8002")
 
 class FocaltechDevice:
     def __init__(self, vendor_id=VENDOR_ID, product_id=PRODUCT_ID):
@@ -36,11 +35,11 @@ class FocaltechDevice:
         self.dev = usb.core.find(idVendor=self.vendor_id, idProduct=self.product_id)
         if self.dev is None:
             raise ValueError(f"Device not found: Vendor ID {hex(self.vendor_id)}, Product ID {hex(self.product_id)}")
-        
+
         print(f"Focaltech device found: {self.dev.product}")
 
         self.dev.set_configuration()
-        
+
         try:
             self.dev.reset()
         except usb.core.USBError as e:
@@ -89,6 +88,28 @@ class FocaltechDevice:
                 print(f"Error reading response: {e}")
             return None
 
+    def finger_detect_poll(self):
+        """Poll once for finger presence. Returns True if finger detected."""
+        self.send_command(PAYLOAD_WAIT_FINGER)
+        resp = self.read_response(RESPONSE_ACK_LENGTH)
+        if resp and len(resp) > 4:
+            return resp[4] == 1
+        return False
+
+    def wait_for_finger_on(self, poll_interval=0.05):
+        """Poll until finger is detected on sensor."""
+        while True:
+            if self.finger_detect_poll():
+                return True
+            time.sleep(poll_interval)
+
+    def wait_for_finger_off(self, poll_interval=0.05):
+        """Poll until finger is lifted from sensor."""
+        while True:
+            if not self.finger_detect_poll():
+                return True
+            time.sleep(poll_interval)
+
     def capture_image_data(self):
         self.send_command(PAYLOAD_STATUS_CHECK)
         self.read_response(RESPONSE_ACK_LENGTH)
@@ -100,52 +121,83 @@ class FocaltechDevice:
         image_data = self.read_response(IMAGE_DATA_LENGTH)
         return image_data
 
-def save_pgm_from_bytes(pixel_bytes, width, height, filename, max_val=255):
+
+def save_pgm_from_bytes(pixel_bytes, width, height, filename, max_val=65535):
     try:
         pgm_header = f"P5\n{width} {height}\n{max_val}\n"
         with open(filename, "wb") as f:
             f.write(pgm_header.encode('ascii'))
             f.write(pixel_bytes)
-        print(f"Image saved as {filename}")
+        print(f"  Saved {filename}")
     except Exception as e:
-        print(f"Error saving PGM {filename}: {e}")
+        print(f"  Error saving PGM {filename}: {e}")
+
+
+def extract_16bit_pixels(image_data):
+    """Extract 16-bit pixels from raw 10246-byte response (little-endian)."""
+    num_pixels = IMAGE_WIDTH * IMAGE_HEIGHT
+    pixels_16bit = bytearray(num_pixels * 2)
+    for i in range(num_pixels):
+        offset = HEADER_OFFSET + i * PIXEL_STRIDE
+        if offset + 1 < len(image_data):
+            pixels_16bit[i*2]     = image_data[offset]       # low byte
+            pixels_16bit[i*2 + 1] = image_data[offset + 1]   # high byte
+    return pixels_16bit
+
 
 def main():
     device = FocaltechDevice()
     try:
         device.open()
 
+        outdir = "/home/samiran/fprint/traces/images/16bit"
+        os.makedirs(outdir, exist_ok=True)
+        counter = [0]
+
+        print("\n=== 16-bit Fingerprint Capture ===")
+        print("Place finger when prompted. Lift after each capture.")
+        print("Press Ctrl+C to stop.\n")
+
+        time.sleep(0.5)
+
+        print("Calibrating... waiting for finger-off baseline.")
+        device.wait_for_finger_off()
+        print("Sensor ready. No finger detected.\n")
+
         while True:
-            print("Capturing image...")
+            counter[0] += 1
+            print(f"\n--- Capture {counter[0]:03d} ---")
+            print("Place finger on sensor...")
+            device.wait_for_finger_on()
+            print("  Finger detected! Capturing...")
+
             image_data = device.capture_image_data()
             if not image_data:
-                time.sleep(0.1)
+                print("  Capture failed, skipping.")
+                device.wait_for_finger_off()
                 continue
-            
-            width = IMAGE_WIDTH
-            height = IMAGE_HEIGHT
-            header_offset = HEADER_OFFSET
-            pixel_stride = PIXEL_STRIDE
-            num_pixels = width * height
-            
-            pixels_16bit = bytearray(num_pixels * 2)
 
-            for i in range(num_pixels):
-                offset = header_offset + i * pixel_stride
-                if offset + 1 < len(image_data):
-                    pixels_16bit[i*2] = image_data[offset]
-                    pixels_16bit[i*2 + 1] = image_data[offset + 1]
-            
-            save_pgm_from_bytes(pixels_16bit, IMAGE_WIDTH, IMAGE_HEIGHT, "live_view_16bit.pgm", max_val=65535)
-            print("Image updated.")
-            time.sleep(0.1)
+            pixels = extract_16bit_pixels(image_data)
+            filename = f"{outdir}/capture_{counter[0]:03d}.pgm"
+            save_pgm_from_bytes(pixels, IMAGE_WIDTH, IMAGE_HEIGHT, filename, max_val=65535)
+
+            # Quick stats
+            vals = [struct.unpack_from('<H', pixels, i*2)[0] for i in range(IMAGE_WIDTH * IMAGE_HEIGHT)]
+            print(f"  Stats: min={min(vals)} max={max(vals)} avg={sum(vals)//len(vals)}")
+
+            print("Lift finger...")
+            device.wait_for_finger_off()
+            print("  Finger lifted. Ready for next capture.")
 
     except KeyboardInterrupt:
-        print("\nStopping...")
+        print("\n\nStopping.")
     except (ValueError, usb.core.USBError) as e:
-        print(f"An error occurred: {e}")
+        print(f"\nError: {e}")
+        import traceback
+        traceback.print_exc()
     finally:
         device.close()
+
 
 if __name__ == "__main__":
     main()
